@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Mode source extractor</title>
+<style>
+  :root { --b:#2b6cb0; --line:#e2e8f0; --muted:#64748b; --bg:#f8fafc; }
+  * { box-sizing:border-box; }
+  body { font:15px/1.5 -apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif; margin:0; color:#0f172a; background:var(--bg); }
+  .wrap { max-width:860px; margin:0 auto; padding:28px 20px 60px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  p.sub { color:var(--muted); margin:0 0 20px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:18px; margin-bottom:18px; }
+  label { display:block; font-weight:600; font-size:13px; margin:10px 0 4px; }
+  input { width:100%; padding:9px 11px; border:1px solid var(--line); border-radius:8px; font-size:14px; }
+  .row { display:flex; gap:12px; flex-wrap:wrap; }
+  .row > div { flex:1; min-width:160px; }
+  button { margin-top:16px; background:var(--b); color:#fff; border:0; border-radius:8px; padding:11px 18px; font-size:14px; font-weight:600; cursor:pointer; }
+  button.sec { background:#fff; color:var(--b); border:1px solid var(--b); padding:7px 12px; font-size:13px; margin:0; }
+  button:disabled { opacity:.6; cursor:default; }
+  .status { color:var(--muted); font-size:13px; margin-top:12px; min-height:18px; }
+  .count { font-weight:700; }
+  ol { margin:8px 0 0; padding-left:26px; }
+  li { margin:5px 0; word-break:break-all; }
+  a { color:var(--b); text-decoration:none; }
+  a:hover { text-decoration:underline; }
+  .answer { white-space:pre-wrap; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:12px; max-height:240px; overflow:auto; font-size:13px; }
+  .pill { display:inline-block; font-size:11px; color:var(--muted); border:1px solid var(--line); border-radius:20px; padding:1px 8px; margin-left:6px; }
+  .err { color:#b91c1c; }
+  details { margin-top:10px; } summary { cursor:pointer; color:var(--muted); font-size:13px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Google AI Mode &mdash; full source extractor</h1>
+  <p class="sub">Makes the 2 calls (AI Mode JSON &rarr; captured HTML) and lists every site Google grounded on, not just the 3&ndash;4 inline citations.</p>
+
+  <div class="card">
+    <label>SearchApi key</label>
+    <input id="key" value="" placeholder="Your SearchApi key" autocomplete="off" spellcheck="false">
+    <div class="row">
+      <div><label>Query</label><input id="q" value="best wireless earbuds"></div>
+      <div><label>Location (optional)</label><input id="loc" value="London"></div>
+    </div>
+    <button id="go">Get all source sites</button>
+    <div class="status" id="status"></div>
+  </div>
+
+  <div class="card" id="out" hidden>
+    <div><span class="count" id="count"></span> source sites
+      <button class="sec" id="copy">Copy URLs</button>
+      <button class="sec" id="copydom">Copy domains</button>
+    </div>
+    <ol id="list"></ol>
+    <details>
+      <summary>AI Mode answer + inline citations (from call 1)</summary>
+      <div id="inline" style="margin:8px 0;"></div>
+      <div class="answer" id="answer"></div>
+    </details>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const BASE = "https://www.searchapi.io/api/v1/search";
+
+function extractSources(h) {
+  const block = /^(www\.)?google\.com$|^(support|policies|accounts|maps|news|play|business|adservices?|adssettings|myaccount|myactivity)\.google\.|gstatic|googleusercontent|googleapis|googletagmanager|google-analytics|schema\.org|w3\.org|searchapi\.io|youtube\.com|ytimg|ggpht|encrypted-tbn/i;
+  const strip = /[?&](sa|ved|usg|ei|opi|gad|gad_source|gclid|gs_[a-z]+|utm_[a-z]+)=[^&]*/gi;
+  const byDom = {};
+  (h.match(/https?:\/\/[^\s"'<>\\)]+/g) || []).forEach(raw => {
+    let u = raw.split('&quot;')[0].split('&#')[0].replace(/&amp;/g, '&')
+              .replace(/#.*$/, '').replace(strip, '').replace(/[?&]+$/, '').replace(/\/$/, '');
+    let host; try { host = new URL(u).hostname.replace(/^www\./, ''); } catch (e) { return; }
+    if (!host || block.test(host)) return;
+    (byDom[host] = byDom[host] || new Set()).add(u);
+  });
+  const out = [];
+  for (const host in byDom) {
+    const urls = [...byDom[host]];
+    const deep = urls.filter(u => { try { const p = new URL(u).pathname; return p !== '' && p !== '/'; } catch (e) { return false; } });
+    out.push(...(deep.length ? deep : urls));
+  }
+  return [...new Set(out)].sort();
+}
+
+async function run() {
+  const key = $('key').value.trim(), q = $('q').value.trim(), loc = $('loc').value.trim();
+  if (!key || !q) { $('status').innerHTML = '<span class="err">Key and query are required.</span>'; return; }
+  $('go').disabled = true; $('out').hidden = true;
+  try {
+    $('status').textContent = 'Call 1: google_ai_mode ...';
+    const p1 = new URLSearchParams({ engine: 'google_ai_mode', q, api_key: key });
+    if (loc) p1.set('location', loc);
+    const r1 = await fetch(BASE + '?' + p1).then(r => r.json());
+    if (r1.error) throw new Error(r1.error);
+    const htmlUrl = r1.search_metadata && r1.search_metadata.html_url;
+    if (!htmlUrl) throw new Error('No html_url in response');
+
+    $('status').textContent = 'Call 2: fetching captured page ...';
+    const html = await fetch(htmlUrl + '?api_key=' + encodeURIComponent(key)).then(r => r.text());
+    const sites = extractSources(html);
+
+    // render
+    $('count').textContent = sites.length;
+    $('list').innerHTML = sites.map(u => `<li><a href="${u}" target="_blank" rel="noopener">${u}</a></li>`).join('');
+    const inline = (r1.reference_links || []).filter(x => x.link);
+    $('inline').innerHTML = inline.length
+      ? '<b>Inline citations (' + inline.length + '):</b> ' + inline.map(x => `<a href="${x.link}" target="_blank" rel="noopener">${(new URL(x.link)).hostname.replace(/^www\./,'')}</a>`).join(', ')
+      : '<i>No inline citations with URLs.</i>';
+    $('answer').textContent = r1.markdown || '';
+    $('out').hidden = false;
+    $('status').textContent = 'Done. ' + sites.length + ' sites (' + inline.length + ' were inline-cited in the JSON).';
+
+    $('copy').onclick = () => navigator.clipboard.writeText(sites.join('\n'));
+    $('copydom').onclick = () => navigator.clipboard.writeText([...new Set(sites.map(u => new URL(u).hostname.replace(/^www\./,'')))].join('\n'));
+  } catch (e) {
+    $('status').innerHTML = '<span class="err">Failed: ' + e.message + '</span>';
+  } finally {
+    $('go').disabled = false;
+  }
+}
+$('go').onclick = run;
+$('q').addEventListener('keydown', e => { if (e.key === 'Enter') run(); });
+</script>
+</body>
+</html>
